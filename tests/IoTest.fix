@@ -1,0 +1,119 @@
+module Test;
+
+import Yaynu.Io;
+import Yaynu.Io.ByteStream;
+
+tmp_path : String;
+tmp_path = "/tmp/yaynu-io-test.bin";
+
+delim_crlf : Array U8;
+delim_crlf = "\r\n".get_bytes.pop_back;
+
+// Open the tmp file and run `work` against its IOHandle.
+with_tmp : String -> (Std::IO::IOHandle -> IOFail a) -> IOFail a;
+with_tmp = |mode, work| with_file(tmp_path, mode, work);
+
+// Truncating write of `bs` to tmp_path via the trait method.
+write_payload : Array U8 -> IOFail ();
+write_payload = |bs| with_tmp("w", |h| ByteStream::write_bytes(bs, h));
+
+expect_ok : String -> Result ErrMsg a -> IO ();
+expect_ok = |label, result| (
+    if result.is_ok { pure() };
+    eprintln(label + ": UNEXPECTED ERROR: " + result.as_err);;
+    exit(1)
+);
+
+expect_err : String -> Result ErrMsg a -> IO ();
+expect_err = |label, result| (
+    if result.is_err { pure() };
+    eprintln(label + ": UNEXPECTED SUCCESS, expected IOFail");;
+    exit(1)
+);
+
+// 4.2 — round-trip bytes through the tmp file via ByteStream::write_bytes,
+// then read them back using both ByteStream::read_up_to and Io::read_exact.
+test_roundtrip : IO ();
+test_roundtrip = (
+    let payload = "Hello, Yaynu.Io!".get_bytes.pop_back;
+    let result = *(
+        write_payload(payload);;
+        let got_up_to = *with_tmp("r", |h| ByteStream::read_up_to(1024, h));
+        Debug::assert_eq(|_|"roundtrip: read_up_to", got_up_to, payload).lift;;
+        let got_exact = *with_tmp("r", |h| read_exact(payload.@size, h));
+        Debug::assert_eq(|_|"roundtrip: read_exact", got_exact, payload).lift
+    ).to_result;
+    expect_ok("roundtrip", result)
+);
+
+// 4.3 — read_until returns the prefix through the delimiter (inclusive)
+// and leaves later bytes readable on the same handle.
+test_read_until_crlf : IO ();
+test_read_until_crlf = (
+    let payload = "abc\r\nde".get_bytes.pop_back;
+    let result = *(
+        write_payload(payload);;
+        with_tmp("r", |h| (
+            let line = *read_until(delim_crlf, 64, h);
+            let rest = *ByteStream::read_up_to(64, h);
+            Debug::assert_eq(
+                |_|"read_until: prefix", line, "abc\r\n".get_bytes.pop_back
+            ).lift;;
+            Debug::assert_eq(
+                |_|"read_until: leftover", rest, "de".get_bytes.pop_back
+            ).lift
+        ))
+    ).to_result;
+    expect_ok("read_until_crlf", result)
+);
+
+// 4.4 — read_until fails with IOFail when max_bytes is crossed before the
+// delimiter appears.
+test_read_until_overflow : IO ();
+test_read_until_overflow = (
+    let payload = "abcdefgh".get_bytes.pop_back;
+    let result = *(
+        write_payload(payload);;
+        with_tmp("r", |h| read_until(delim_crlf, 4, h))
+    ).to_result;
+    expect_err("read_until_overflow", result)
+);
+
+// 4.5 — read_to_end returns everything up to EOF when within max_bytes,
+// and fails when the limit is crossed.
+test_read_to_end : IO ();
+test_read_to_end = (
+    let payload = "0123456".get_bytes.pop_back;
+    let ok_case = *(
+        write_payload(payload);;
+        let all = *with_tmp("r", |h| read_to_end(1024, h));
+        Debug::assert_eq(|_|"read_to_end: payload", all, payload).lift
+    ).to_result;
+    expect_ok("read_to_end_ok", ok_case);;
+    let err_case = *(
+        write_payload(payload);;
+        with_tmp("r", |h| read_to_end(4, h))
+    ).to_result;
+    expect_err("read_to_end_overflow", err_case)
+);
+
+// 4.6 — read_exact fails with IOFail when EOF is reached before n bytes.
+test_read_exact_eof : IO ();
+test_read_exact_eof = (
+    let payload = "abc".get_bytes.pop_back;
+    let result = *(
+        write_payload(payload);;
+        with_tmp("r", |h| read_exact(5, h))
+    ).to_result;
+    expect_err("read_exact_eof", result)
+);
+
+test : IO ();
+test = (
+    test_roundtrip;;
+    test_read_until_crlf;;
+    test_read_until_overflow;;
+    test_read_to_end;;
+    test_read_exact_eof;;
+    println("io: all tests passed")
+);

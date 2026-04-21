@@ -1,0 +1,29 @@
+// ByteStream — minimal trait abstracting byte-oriented read/write/close
+// over any handle type. Designed so `Std::IO::IOHandle` and a future
+// `SslConnection` (from openssl-fix) share one call-site shape.
+//
+// Method signatures put the handle LAST (matching openssl-fix's
+// `Connection::read`/`write`/`close`), NOT as in `Std::IO` which is
+// handle-first. The trait's `read_up_to` is deliberately named to
+// avoid confusion with `Std::IO::read_bytes` (which reads all bytes
+// and takes no count argument).
+module Yaynu.Io.ByteStream;
+
+trait a : ByteStream {
+    // Read up to `n` bytes. An empty returned array indicates EOF.
+    read_up_to : I64 -> a -> IOFail (Array U8);
+    // Write the entire byte array.
+    write_bytes : Array U8 -> a -> IOFail ();
+    // Flush any stream-local buffer; no-op for unbuffered streams.
+    flush : a -> IOFail ();
+    // Release underlying resources. Returns `IO ()` (not `IOFail`)
+    // to match `Std::IO::close_file` and `Openssl.Connection::close`.
+    close : a -> IO ();
+}
+
+impl Std::IO::IOHandle : ByteStream {
+    read_up_to = |n, h| Std::IO::read_n_bytes(h, n);
+    write_bytes = |bs, h| Std::IO::write_bytes(h, bs);
+    flush = |h| Std::IO::flush(h).forget.lift;
+    close = |h| Std::IO::close_file(h);
+}

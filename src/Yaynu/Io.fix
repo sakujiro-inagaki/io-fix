@@ -1,0 +1,96 @@
+// Top-level facade for the io library.
+//
+//     import Yaynu.Io;
+//     import Yaynu.Io.ByteStream;
+//
+// Brings into scope the `ByteStream` trait plus the utility functions
+// `read_exact`, `read_until`, `read_to_end`, `copy_n`. All utilities
+// work over any `ByteStream` instance, so they are equally usable
+// against `Std::IO::IOHandle` and (in a follow-up change) a TLS
+// `SslConnection`.
+module Yaynu.Io;
+
+import Yaynu.Io.ByteStream;
+
+namespace Io {
+
+    // True iff `arr` ends with the byte sequence `suffix`.
+    _ends_with : Array U8 -> Array U8 -> Bool;
+    _ends_with = |suffix, arr| (
+        let n = arr.@size;
+        let m = suffix.@size;
+        if n < m { false };
+        Iterator::range(0, m).fold(true, |i, ok|
+            ok && arr.@(n - m + i) == suffix.@(i)
+        )
+    );
+
+    // Read exactly `n` bytes by looping on `read_up_to`. Fails with
+    // `IOFail::throw` if the stream reaches EOF before `n` bytes are
+    // accumulated. `n` itself bounds the allocation.
+    read_exact : [a : ByteStream] I64 -> a -> IOFail (Array U8);
+    read_exact = |n, h| (
+        loop_m([] : Array U8, |acc|
+            let remaining = n - acc.@size;
+            if remaining <= 0 { break_m $ acc };
+            let chunk = *read_up_to(remaining, h);
+            if chunk.@size == 0 {
+                throw $ "read_exact: EOF with "
+                    + acc.@size.to_string + "/" + n.to_string + " bytes read"
+            };
+            continue_m $ acc.append(chunk)
+        )
+    );
+
+    // Read one byte at a time until the accumulated buffer ends with
+    // `delim`. The returned buffer INCLUDES the delimiter. Fails on
+    // EOF before a match, or when the accumulated size would exceed
+    // `max_bytes`.
+    read_until : [a : ByteStream] Array U8 -> I64 -> a -> IOFail (Array U8);
+    read_until = |delim, max_bytes, h| (
+        loop_m([] : Array U8, |acc|
+            if acc._ends_with(delim) { break_m $ acc };
+            if acc.@size >= max_bytes {
+                throw $ "read_until: exceeded max_bytes="
+                    + max_bytes.to_string + " before delimiter"
+            };
+            let chunk = *read_up_to(1, h);
+            if chunk.@size == 0 {
+                throw $ "read_until: EOF before delimiter ("
+                    + acc.@size.to_string + " bytes read)"
+            };
+            continue_m $ acc.append(chunk)
+        )
+    );
+
+    // Read until EOF, failing if the accumulated size would exceed
+    // `max_bytes`. Uses a 4 KiB chunk for each underlying read.
+    read_to_end : [a : ByteStream] I64 -> a -> IOFail (Array U8);
+    read_to_end = |max_bytes, h| (
+        loop_m([] : Array U8, |acc|
+            let chunk = *read_up_to(4096, h);
+            if chunk.@size == 0 { break_m $ acc };
+            let next = acc.append(chunk);
+            if next.@size > max_bytes {
+                throw $ "read_to_end: exceeded max_bytes=" + max_bytes.to_string
+            };
+            continue_m $ next
+        )
+    );
+
+    // Copy up to `n` bytes from `src` to `dst`. Stops at `n` or when
+    // `src` reaches EOF, whichever comes first. Returns the total
+    // number of bytes transferred.
+    copy_n : [r : ByteStream, w : ByteStream] I64 -> r -> w -> IOFail I64;
+    copy_n = |n, src, dst| (
+        loop_m(0, |copied|
+            let remaining = n - copied;
+            if remaining <= 0 { break_m $ copied };
+            let want = if remaining < 4096 { remaining } else { 4096 };
+            let chunk = *read_up_to(want, src);
+            if chunk.@size == 0 { break_m $ copied };
+            ByteStream::write_bytes(chunk, dst);;
+            continue_m $ copied + chunk.@size
+        )
+    );
+}
